@@ -31,6 +31,35 @@ import com.hitorro.util.core.string.StringUtilCore;
 import com.hitorro.util.json.keys.PropertyException;
 
 public class Propaccess {
+    /**
+     * Selects the path-parsing algorithm. Both strategies parse to byte-identical
+     * Part[]/length for every input; OPTIMIZED exists for an A/B throughput comparison
+     * (single-pass tokenizer, no intermediate String[] of dot-segments). LEGACY is the
+     * default so behavior under this system property is opt-in and reversible.
+     */
+    public enum Strategy {
+        LEGACY, OPTIMIZED
+    }
+
+    private static final Strategy STRATEGY = resolveStrategy();
+
+    private static Strategy resolveStrategy() {
+        String prop = System.getProperty("hitorro.propaccess.strategy");
+        if (prop != null && prop.equalsIgnoreCase("OPTIMIZED")) {
+            return Strategy.OPTIMIZED;
+        }
+        return Strategy.LEGACY;
+    }
+
+    /**
+     * The strategy this JVM resolved at class-init time from {@code hitorro.propaccess.strategy}.
+     * Exposed so callers elsewhere (e.g. JVS's Propaccess cache) can make the same LEGACY/OPTIMIZED
+     * choice consistently without re-reading the system property themselves.
+     */
+    public static Strategy getStrategy() {
+        return STRATEGY;
+    }
+
     private Part[] parts;
     private int length = 0;
     private boolean relative = false;
@@ -174,26 +203,42 @@ public class Propaccess {
 
     public void computeParts(String path) throws PropertyException {
         if (path.length() == 0) {
-            parts = new IndexedPart[0];
+            parts = new Part[0];
             length = 0;
             return;
         }
         if (!StringUtilCore.ensureBalance(path, '[', ']')) {
             throw new PropertyException("Unbalanced ");
         }
-        int count = StringUtilCore.countInstances(path, '[');
-        if (path.length() > 0 && path.charAt(0) == '.') {
+        if (path.charAt(0) == '.') {
             relative = true;
             path = path.substring(1, path.length());
         }
-        String p[] = path.split("\\.");
-        if (ArrayUtilCore.nullOrEmpty(p)) {
-            parts = new IndexedPart[0];
+        if (path.length() == 0) {
+            parts = new Part[0];
             length = 0;
             return;
         }
-        int total = p.length + count;
-        parts = new Part[total];
+        if (STRATEGY == Strategy.OPTIMIZED) {
+            parseOptimized(path);
+        } else {
+            parseLegacy(path);
+        }
+    }
+
+    /**
+     * Splits on '.' the same way the original implementation did, except it now tracks
+     * bracket depth so a '.' inside a {@code [...]} index (e.g. "mls[en.US].text") is kept
+     * as part of the index value instead of being treated as a path separator.
+     */
+    void parseLegacy(String path) throws PropertyException {
+        String[] p = splitRespectingBrackets(path);
+        if (ArrayUtilCore.nullOrEmpty(p)) {
+            parts = new Part[0];
+            length = 0;
+            return;
+        }
+        parts = new Part[p.length];
         length = 0;
         for (int i = 0; i < p.length; i++) {
             int index = p[i].indexOf('[');
@@ -206,6 +251,103 @@ public class Propaccess {
                 parts[length++] = ip;
             }
         }
+    }
+
+    /**
+     * Bracket-aware replacement for {@code path.split("\\.")}: splits on '.' only while not
+     * nested inside a {@code [...]} index, and throws if a '[' is never closed (the original
+     * {@code StringUtilCore.ensureBalance} check misses that case since it never inspects the
+     * running depth count after the scan completes).
+     */
+    private static String[] splitRespectingBrackets(String path) throws PropertyException {
+        int segmentCount = 1;
+        int depth = 0;
+        int len = path.length();
+        for (int i = 0; i < len; i++) {
+            char c = path.charAt(i);
+            if (c == '[') {
+                depth++;
+            } else if (c == ']') {
+                depth--;
+            } else if (c == '.' && depth == 0) {
+                segmentCount++;
+            }
+        }
+        if (depth != 0) {
+            throw new PropertyException("Unbalanced ");
+        }
+        String[] segments = new String[segmentCount];
+        int segIndex = 0;
+        int start = 0;
+        depth = 0;
+        for (int i = 0; i < len; i++) {
+            char c = path.charAt(i);
+            if (c == '[') {
+                depth++;
+            } else if (c == ']') {
+                depth--;
+            } else if (c == '.' && depth == 0) {
+                segments[segIndex++] = path.substring(start, i);
+                start = i + 1;
+            }
+        }
+        segments[segIndex] = path.substring(start, len);
+        return segments;
+    }
+
+    /**
+     * Single-pass tokenizer: walks the path once and builds Part/IndexedPart objects directly
+     * off the original string (no intermediate String[] of dot-segments, exact-size allocation).
+     * Produces the same Part[]/length as {@link #parseLegacy(String)} for every input.
+     */
+    void parseOptimized(String path) throws PropertyException {
+        int len = path.length();
+        int segmentCount = 1;
+        int depth = 0;
+        for (int i = 0; i < len; i++) {
+            char c = path.charAt(i);
+            if (c == '[') {
+                depth++;
+            } else if (c == ']') {
+                depth--;
+            } else if (c == '.' && depth == 0) {
+                segmentCount++;
+            }
+        }
+        if (depth != 0) {
+            throw new PropertyException("Unbalanced ");
+        }
+
+        parts = new Part[segmentCount];
+        length = 0;
+        depth = 0;
+        int start = 0;
+        int bracketAt = -1;
+        for (int i = 0; i < len; i++) {
+            char c = path.charAt(i);
+            if (c == '[') {
+                if (depth == 0) {
+                    bracketAt = i;
+                }
+                depth++;
+            } else if (c == ']') {
+                depth--;
+            } else if (c == '.' && depth == 0) {
+                parts[length++] = buildPart(path, start, i, bracketAt);
+                start = i + 1;
+                bracketAt = -1;
+            }
+        }
+        parts[length++] = buildPart(path, start, len, bracketAt);
+    }
+
+    private static Part buildPart(String path, int start, int end, int bracketAt) {
+        if (bracketAt == -1) {
+            return new Part(path.substring(start, end));
+        }
+        IndexedPart ip = new IndexedPart(path.substring(start, bracketAt));
+        ip.setValue(path.substring(bracketAt + 1, end - 1));
+        return ip;
     }
 
     public void setLength(int l) {
