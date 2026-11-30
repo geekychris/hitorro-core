@@ -60,6 +60,14 @@ class PropaccessCacheConcurrencyTest {
         Propaccess shared = new Propaccess("a.b.c");
         // Force the CompiledPath to be built once, up front, exactly like a cache hit would.
         assertThat(shared.compiled().length()).isEqualTo(3);
+        // Fixed, not read live from `shared.length()`: `length` is a plain (non-volatile) field,
+        // and reading it from a reader thread while the mutator thread below is concurrently
+        // writing it has no JMM happens-before guarantee -- `compiled()`'s volatile `compiled`
+        // field is the only part of this class with a proven safe-publication story (see its
+        // javadoc). Every append+pop pair nets to zero, so the depth is always 3 once the mutator
+        // has run a whole number of pairs; using that known constant keeps this test inside the
+        // guarantee it's actually proving instead of exercising an unrelated, unguaranteed read.
+        final int depth = 3;
 
         int readerCount = 8;
         int readsPerThread = 2_000;
@@ -81,7 +89,7 @@ class PropaccessCacheConcurrencyTest {
                     for (int i = 0; i < readsPerThread; i++) {
                         ObjectNode root = F.objectNode();
                         shared.getSetNew(null, Propaccess.SetMode.Set, root, PAContext.AlwaysCreate,
-                                F.stringNode("v"), shared.length(), false);
+                                F.stringNode("v"), depth, false);
                         CompiledPath path = shared.compiled();
                         for (int s = 0; s < path.length(); s++) {
                             // touching every segment's accessors is what would surface a

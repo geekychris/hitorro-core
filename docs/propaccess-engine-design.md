@@ -78,6 +78,15 @@ the current immutable snapshot or triggers one harmless, idempotent rebuild — 
 thread's `append`/`pop` can run concurrently with other threads' `get`/`set` without ever handing
 a reader a torn or partially-built path. See `PropaccessCacheConcurrencyTest`.
 
+This guarantee is scoped to `compiled()` specifically: its `compiled` field is `volatile` and is
+always replaced, never mutated in place, which is what gives it a real JMM happens-before story.
+`length`/`parts` themselves are still plain fields, so a direct call to `length()` or `get(index)`
+from one thread while another thread's `append`/`pop` is in flight is a benign data race, not a
+guaranteed-consistent read — the realistic worst case is observing a value from just before or
+just after the mutation (never a torn write, since array growth never shrinks capacity and pop
+never nulls an element), not corruption or a crash. No caller in the inventory does this today;
+if one ever needs to, read through `compiled()` instead of `length()`/`get(index)` directly.
+
 `PropaccessComp` (used to order paths, e.g. in `PropaccessTest`) is unchanged: a comparator that
 is not antisymmetric when comparing an indexed and a non-indexed part (both directions report
 "less than") — pre-existing, pinned by `PropaccessCharacterizationTest`, not fixed (out of

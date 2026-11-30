@@ -14,6 +14,22 @@ bar from the plan **is not met** in this sandbox's measurement — see §1 for t
 and why. New engine coverage: 98.0% line / 93.8% branch (target was ≥90%). 55 new test methods
 added across 9 new test classes, covering 1,200+ differential and property-based comparisons.
 
+**Build requirements (read this before running `mvn verify` on any one repo alone)**: this
+ticket bumps hitorro-core to 4.1.0 and bumps hitorro-jsontypesystem's, hitorro-jvssql's,
+hitorro-basefile's, hitorro-streams's and hitorro-util's `hitorro-core` dependency to match — but,
+per Chris's approved plan, **hitorro-core 4.1.0 is never published to hitorro-maven as part of
+this ticket**. That means a plain, standalone `mvn verify`/`mvn install` run on any one of those
+five repos, by itself, **will fail** with "Could not resolve dependencies ... hitorro-core:jar:4.1.0
+was not found" — this is expected and is not a regression to chase. Build and test all six repos
+together, from source, in one reactor or with a shared isolated local repo, e.g.:
+```
+mvn -q -Dmaven.repo.local=/tmp/ht-repo -pl hitorro-core,hitorro-streams,hitorro-basefile,hitorro-jsontypesystem,hitorro-jvssql -am install -DskipTests
+mvn -Dmaven.repo.local=/tmp/ht-repo -pl hitorro-jvssql test
+```
+(adjust `-pl`/paths for whichever repos you're validating). Never `mvn install` into a shared
+`~/.m2` and never publish to hitorro-maven as part of this work — releasing 4.1.0 for real is a
+later, separate step Chris does.
+
 ## 1. Efficiency (JMH)
 
 **Environment**: JDK 21.0.13.1 (Temurin, OpenJDK 64-Bit Server VM), aarch64, 20 vCPU (ARM,
