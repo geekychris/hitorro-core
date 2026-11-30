@@ -32,19 +32,27 @@ import com.hitorro.util.json.keys.PropertyException;
 
 public class Propaccess {
     /**
-     * Selects the path-parsing algorithm. Both strategies parse to byte-identical
-     * Part[]/length for every input; OPTIMIZED exists for an A/B throughput comparison
-     * (single-pass tokenizer, no intermediate String[] of dot-segments). LEGACY is the
-     * default so behavior under this system property is opt-in and reversible.
+     * Selects the get/set evaluation engine. LEGACY and OPTIMIZED both select today's
+     * engine (kept as two accepted property values only so no deployed
+     * {@code -Dhitorro.propaccess.strategy=...} setting breaks) and both now parse with the
+     * single proven-fast tokenizer internally (the old two-pass {@code parseLegacy} was removed
+     * once {@code PropaccessStrategyEquivalenceTest} proved it byte-identical to the single-pass
+     * parser — see HITORRO-2's path-engine-report.md). NEW selects the HITORRO-2 engine: the
+     * same parser, but evaluated over a precomputed, immutable {@code CompiledPath} of typed
+     * {@code Segment}s instead of re-dispatching on {@code Part}/{@code IndexedPart} at every
+     * step. The old engine (LEGACY/OPTIMIZED) remains the default.
      */
     public enum Strategy {
-        LEGACY, OPTIMIZED
+        LEGACY, OPTIMIZED, NEW
     }
 
     private static final Strategy STRATEGY = resolveStrategy();
 
     private static Strategy resolveStrategy() {
         String prop = System.getProperty("hitorro.propaccess.strategy");
+        if (prop != null && prop.equalsIgnoreCase("NEW")) {
+            return Strategy.NEW;
+        }
         if (prop != null && prop.equalsIgnoreCase("OPTIMIZED")) {
             return Strategy.OPTIMIZED;
         }
@@ -53,8 +61,8 @@ public class Propaccess {
 
     /**
      * The strategy this JVM resolved at class-init time from {@code hitorro.propaccess.strategy}.
-     * Exposed so callers elsewhere (e.g. JVS's Propaccess cache) can make the same LEGACY/OPTIMIZED
-     * choice consistently without re-reading the system property themselves.
+     * Exposed so callers elsewhere (e.g. JVS's Propaccess cache) can make the same engine choice
+     * consistently without re-reading the system property themselves.
      */
     public static Strategy getStrategy() {
         return STRATEGY;
@@ -63,6 +71,17 @@ public class Propaccess {
     private Part[] parts;
     private int length = 0;
     private boolean relative = false;
+
+    /**
+     * Lazily-built, immutable compiled form of {@code parts[0..length)}, used only by the NEW
+     * engine's evaluator ({@link PathEngine}). Invalidated (set to {@code null}) by every method
+     * that changes {@code parts}/{@code length} and rebuilt on next use — see {@link #compiled()}.
+     * Never mutated in place: a rebuild always produces a fresh {@link CompiledPath}, which is
+     * what makes sharing one {@code Propaccess} across threads (e.g. {@code JVS.cachedPropaccess})
+     * safe by construction under the NEW engine, not merely by caller convention.
+     */
+    private volatile CompiledPath compiled;
+
     public Propaccess(Propaccess path) {
         this(path, path.length);
     }
@@ -111,6 +130,7 @@ public class Propaccess {
 
     public Part pop() {
         if (length > 0) {
+            compiled = null;
             return parts[--length];
         }
         return null;
@@ -219,88 +239,26 @@ public class Propaccess {
             length = 0;
             return;
         }
-        if (STRATEGY == Strategy.OPTIMIZED) {
-            parseOptimized(path);
-        } else {
-            parseLegacy(path);
-        }
-    }
-
-    /**
-     * Splits on '.' the same way the original implementation did, except it now tracks
-     * bracket depth so a '.' inside a {@code [...]} index (e.g. "mls[en.US].text") is kept
-     * as part of the index value instead of being treated as a path separator.
-     */
-    void parseLegacy(String path) throws PropertyException {
-        String[] p = splitRespectingBrackets(path);
-        if (ArrayUtilCore.nullOrEmpty(p)) {
-            parts = new Part[0];
-            length = 0;
-            return;
-        }
-        parts = new Part[p.length];
-        length = 0;
-        for (int i = 0; i < p.length; i++) {
-            int index = p[i].indexOf('[');
-            if (index == -1) {
-                parts[length++] = new Part(p[i]);
-            } else {
-                String s = p[i];
-                IndexedPart ip = new IndexedPart(s.substring(0, index));
-                ip.setValue(s.substring(index + 1, s.length() - 1));
-                parts[length++] = ip;
-            }
-        }
-    }
-
-    /**
-     * Bracket-aware replacement for {@code path.split("\\.")}: splits on '.' only while not
-     * nested inside a {@code [...]} index, and throws if a '[' is never closed (the original
-     * {@code StringUtilCore.ensureBalance} check misses that case since it never inspects the
-     * running depth count after the scan completes).
-     */
-    private static String[] splitRespectingBrackets(String path) throws PropertyException {
-        int segmentCount = 1;
-        int depth = 0;
-        int len = path.length();
-        for (int i = 0; i < len; i++) {
-            char c = path.charAt(i);
-            if (c == '[') {
-                depth++;
-            } else if (c == ']') {
-                depth--;
-            } else if (c == '.' && depth == 0) {
-                segmentCount++;
-            }
-        }
-        if (depth != 0) {
-            throw new PropertyException("Unbalanced ");
-        }
-        String[] segments = new String[segmentCount];
-        int segIndex = 0;
-        int start = 0;
-        depth = 0;
-        for (int i = 0; i < len; i++) {
-            char c = path.charAt(i);
-            if (c == '[') {
-                depth++;
-            } else if (c == ']') {
-                depth--;
-            } else if (c == '.' && depth == 0) {
-                segments[segIndex++] = path.substring(start, i);
-                start = i + 1;
-            }
-        }
-        segments[segIndex] = path.substring(start, len);
-        return segments;
+        parse(path);
+        compiled = null;
     }
 
     /**
      * Single-pass tokenizer: walks the path once and builds Part/IndexedPart objects directly
-     * off the original string (no intermediate String[] of dot-segments, exact-size allocation).
-     * Produces the same Part[]/length as {@link #parseLegacy(String)} for every input.
+     * off the original string (no intermediate String[] of dot-segments, exact-size allocation),
+     * tracking bracket depth so a '.' inside a {@code [...]} index (e.g. "mls[en.US].text") is
+     * kept as part of the index value instead of being treated as a path separator.
+     * <p>
+     * Until HITORRO-2, {@code Strategy.LEGACY} ran an equivalent but slower two-pass
+     * {@code parseLegacy()} (split into a {@code String[]} of dot-segments, then build parts from
+     * each). {@code PropaccessStrategyEquivalenceTest} proved the two parsers byte-identical for
+     * every input in their corpus; with that proven, both {@code Strategy.LEGACY} and
+     * {@code Strategy.OPTIMIZED} now construct through this one method — there is no longer a
+     * second parser implementation to keep in sync. The two strategy names are kept only so no
+     * deployed {@code -Dhitorro.propaccess.strategy=...} setting breaks; {@code Strategy.NEW}
+     * parses the same way and layers a compiled evaluation engine on top (see {@link PathEngine}).
      */
-    void parseOptimized(String path) throws PropertyException {
+    void parse(String path) throws PropertyException {
         int len = path.length();
         int segmentCount = 1;
         int depth = 0;
@@ -352,6 +310,7 @@ public class Propaccess {
 
     public void setLength(int l) {
         length = l;
+        compiled = null;
     }
 
     public Propaccess copy(int depth) {
@@ -363,6 +322,29 @@ public class Propaccess {
         if (setElem != null && setElem.isNull()) {
             ConsoleCore.println();
         }
+        if (STRATEGY == Strategy.NEW) {
+            return getSetNew(jvs, set, nodeIn, context, setElem, depth, retLeaf);
+        }
+        return getSetOld(jvs, set, nodeIn, context, setElem, depth, retLeaf);
+    }
+
+    /**
+     * The HITORRO-2 engine's entry point, kept as its own package-visible method (same pattern
+     * as the old {@code parseLegacy}/{@code parseOptimized} test seam) so differential tests can
+     * run both engines against the same {@code Propaccess} instance in one JVM without depending
+     * on the {@code hitorro.propaccess.strategy} system property, which is read once at class
+     * init. Not public API.
+     */
+    JsonNode getSetNew(VS jvs, SetMode set, JsonNode nodeIn, PAContext context, JsonNode setElem, int depth, boolean retLeaf) throws PropaccessError {
+        if (length == 0) {
+            return nodeIn;
+        }
+        return PathEngine.getSet(jvs, set, nodeIn, compiled(), this,
+                context.asCreationPolicy(), JacksonNodeAccess.INSTANCE, setElem, depth, retLeaf);
+    }
+
+    /** The old engine, verbatim. See {@link #getSetNew} for why this is a separate method. */
+    JsonNode getSetOld(VS jvs, SetMode set, JsonNode nodeIn, PAContext context, JsonNode setElem, int depth, boolean retLeaf) throws PropaccessError {
         if (length == 0) {
             return nodeIn;
         }
@@ -467,6 +449,7 @@ public class Propaccess {
             parts[i] = path.parts[i].clone();
         }
         this.length = length;
+        compiled = null;
     }
 
     public void append(String path) {
@@ -481,6 +464,7 @@ public class Propaccess {
         parts = ArrayUtilCore.ensureCapacity(Part.class, length + 1, length, parts);
         parts[length] = part;
         length++;
+        compiled = null;
     }
 
     public void append(Part partsIn[], int lengthIn) {
@@ -489,7 +473,25 @@ public class Propaccess {
             parts[length + i] = partsIn[i];
             length++;
         }
+        compiled = null;
+    }
 
+    /**
+     * Builds (or returns the already-built) immutable {@link CompiledPath} for the NEW engine.
+     * Never mutated after construction: every method that changes {@code parts}/{@code length}
+     * sets {@code compiled} back to {@code null} instead, so a {@code Propaccess} shared across
+     * threads (e.g. from {@code JVS.cachedPropaccess}) can hand out the same {@code CompiledPath}
+     * to every reader with no copying and no risk of a concurrent mutator corrupting an
+     * in-progress read — the structural guarantee the old engine only had by convention
+     * (see the path-engine-report.md defect catalogue, row 5).
+     */
+    CompiledPath compiled() {
+        CompiledPath c = compiled;
+        if (c == null) {
+            c = CompiledPath.compile(parts, length, relative);
+            compiled = c;
+        }
+        return c;
     }
 
     public int length() {
