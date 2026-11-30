@@ -34,6 +34,19 @@ public class PAContext {
     public static PAContext AlwaysCreate = new PAContext();
     public static PAContext NeverCreate = new PAContextNeverCreate();
 
+    /**
+     * Built once per {@code PAContext} instance (there are normally only a handful: the two
+     * statics above plus one per {@code PAContextTyped}, not one per get/set call) rather than
+     * per call. An early JMH run showed {@code new PAContextCreationPolicy(context)} on every
+     * {@code Propaccess.getSetNew} call allocating 16 B/op that the old engine's hot path never
+     * paid — caching it here closes that gap without changing any caller.
+     */
+    private final CreationPolicy<JsonNode> creationPolicy = new PAContextCreationPolicy(this);
+
+    CreationPolicy<JsonNode> asCreationPolicy() {
+        return creationPolicy;
+    }
+
     public int translateIndexPos(VS jvs, ArrayNode node, Propaccess pa, int depth) {
         return -1;
     }

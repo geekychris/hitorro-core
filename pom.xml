@@ -4,7 +4,7 @@
 
     <groupId>com.hitorro</groupId>
     <artifactId>hitorro-core</artifactId>
-    <version>4.0.0</version>
+    <version>4.1.0</version>
     <packaging>jar</packaging>
 
     <name>hitorro-core</name>
@@ -587,6 +587,50 @@
             <version>3.27.7</version>
             <scope>test</scope>
         </dependency>
+        <!-- HITORRO-2: property-based differential testing of the new Propaccess engine.
+             jqwik 1.9.1 needs JUnit Platform 1.11.x; groovy-test-junit5 only pulls JUnit
+             Jupiter/Platform 5.9.2/1.9.2 transitively, and the two don't mix on one classpath
+             (NoSuchMethodError at test discovery). Pin Jupiter/Platform explicitly so Maven's
+             "nearest wins" mediation picks the versions jqwik actually needs. -->
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter-api</artifactId>
+            <version>5.11.3</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter-engine</artifactId>
+            <version>5.11.3</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.junit.platform</groupId>
+            <artifactId>junit-platform-launcher</artifactId>
+            <version>1.11.3</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>net.jqwik</groupId>
+            <artifactId>jqwik</artifactId>
+            <version>1.9.1</version>
+            <scope>test</scope>
+        </dependency>
+        <!-- HITORRO-2: JMH benchmarks (old vs new engine). Classes live under src/test/java but
+             are named *Benchmarks, not *Test/*Tests, so surefire's default include pattern never
+             runs them as part of mvn test; run them explicitly, see docs/path-engine-report.md. -->
+        <dependency>
+            <groupId>org.openjdk.jmh</groupId>
+            <artifactId>jmh-core</artifactId>
+            <version>1.37</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.openjdk.jmh</groupId>
+            <artifactId>jmh-generator-annprocess</artifactId>
+            <version>1.37</version>
+            <scope>test</scope>
+        </dependency>
     </dependencies>
 
     <build>
@@ -600,6 +644,41 @@
                     <target>21</target>
                     <encoding>UTF-8</encoding>
                 </configuration>
+            </plugin>
+            <plugin>
+                <!-- Without an explicit version, Maven falls back to the 2.12.4 default,
+                     which auto-detects the TestNG provider pulled in transitively by
+                     groovy-testng and runs a synthetic empty suite instead of the JUnit 5
+                     tests in this module (Tests run: 0, BUILD SUCCESS). Pinning to 3.5.2,
+                     matching the other hitorro-* modules, makes it pick the JUnit Platform
+                     provider instead. -->
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-surefire-plugin</artifactId>
+                <version>3.5.2</version>
+                <configuration>
+                    <!-- Jackson2JdkModuleGoldenTest's golden values are computed in
+                         America/Los_Angeles; pinning the test JVM's timezone here keeps
+                         `mvn verify` green regardless of the invoking machine/CI's locale,
+                         rather than relying on every invoker remembering -Duser.timezone. -->
+                    <systemPropertyVariables>
+                        <user.timezone>America/Los_Angeles</user.timezone>
+                    </systemPropertyVariables>
+                </configuration>
+            </plugin>
+            <plugin>
+                <!-- HITORRO-2: line/branch coverage for the old vs new engine comparison in
+                     docs/path-engine-report.md. `mvn test jacoco:report` writes
+                     target/site/jacoco/index.html and jacoco.xml. -->
+                <groupId>org.jacoco</groupId>
+                <artifactId>jacoco-maven-plugin</artifactId>
+                <version>0.8.12</version>
+                <executions>
+                    <execution>
+                        <goals>
+                            <goal>prepare-agent</goal>
+                        </goals>
+                    </execution>
+                </executions>
             </plugin>
         </plugins>
     </build>
