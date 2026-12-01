@@ -21,6 +21,8 @@
  */
 package com.hitorro.util.json.keys.propaccess;
 
+import java.util.concurrent.atomic.AtomicReference;
+
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.JsonNodeFactory;
@@ -46,9 +48,14 @@ public class Propaccess {
         LEGACY, OPTIMIZED, NEW
     }
 
-    private static final Strategy STRATEGY = resolveStrategy();
+    /**
+     * The engine in use. Starts from {@code hitorro.propaccess.strategy} (read once, at class
+     * init, as before) and can be changed while the JVM runs with {@link #setStrategy}. Read on
+     * every get/set (one volatile read), so a change applies to the next call on any thread.
+     */
+    private static final AtomicReference<Strategy> STRATEGY = new AtomicReference<>(resolveStrategy());
 
-    private static Strategy resolveStrategy() {
+    static Strategy resolveStrategy() {
         String prop = System.getProperty("hitorro.propaccess.strategy");
         if (prop != null && prop.equalsIgnoreCase("NEW")) {
             return Strategy.NEW;
@@ -60,12 +67,29 @@ public class Propaccess {
     }
 
     /**
-     * The strategy this JVM resolved at class-init time from {@code hitorro.propaccess.strategy}.
+     * The strategy in use: the one resolved at class-init time from
+     * {@code hitorro.propaccess.strategy}, unless {@link #setStrategy} changed it since.
      * Exposed so callers elsewhere (e.g. JVS's Propaccess cache) can make the same engine choice
      * consistently without re-reading the system property themselves.
      */
     public static Strategy getStrategy() {
-        return STRATEGY;
+        return STRATEGY.get();
+    }
+
+    /**
+     * Switches the get/set engine for the whole JVM while it runs (for example from an admin
+     * endpoint comparing the two engines). Calls already inside an evaluation finish on the engine
+     * they started with; the next call uses the new one. Both engines share the parser and the
+     * {@code Propaccess} instances, so nothing needs rebuilding. Does not change the system
+     * property.
+     *
+     * @return the strategy that was in use before
+     */
+    public static Strategy setStrategy(Strategy strategy) {
+        if (strategy == null) {
+            throw new IllegalArgumentException("strategy must not be null");
+        }
+        return STRATEGY.getAndSet(strategy);
     }
 
     private Part[] parts;
@@ -322,7 +346,7 @@ public class Propaccess {
         if (setElem != null && setElem.isNull()) {
             ConsoleCore.println();
         }
-        if (STRATEGY == Strategy.NEW) {
+        if (STRATEGY.get() == Strategy.NEW) {
             return getSetNew(jvs, set, nodeIn, context, setElem, depth, retLeaf);
         }
         return getSetOld(jvs, set, nodeIn, context, setElem, depth, retLeaf);
@@ -332,8 +356,8 @@ public class Propaccess {
      * The HITORRO-2 engine's entry point, kept as its own package-visible method (same pattern
      * as the old {@code parseLegacy}/{@code parseOptimized} test seam) so differential tests can
      * run both engines against the same {@code Propaccess} instance in one JVM without depending
-     * on the {@code hitorro.propaccess.strategy} system property, which is read once at class
-     * init. Not public API.
+     * on the {@code hitorro.propaccess.strategy} system property (read once at class init) or on
+     * {@link #setStrategy}. Not public API.
      */
     JsonNode getSetNew(VS jvs, SetMode set, JsonNode nodeIn, PAContext context, JsonNode setElem, int depth, boolean retLeaf) throws PropaccessError {
         if (length == 0) {

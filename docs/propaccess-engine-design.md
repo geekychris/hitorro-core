@@ -159,13 +159,19 @@ Propaccess (facade, unchanged public API)
   now.
 - `NEW` — selects the new engine (`Propaccess.getSetNew` → `PathEngine`).
 
-Read once at class-init from `-Dhitorro.propaccess.strategy` (case-insensitive); unset or
-unrecognized defaults to `LEGACY`. `Propaccess.getStrategy()` exposes the resolved value so other
-code (e.g. `JVS.cachedPropaccess`) can make the same choice without re-reading the property.
+The starting value is read once at class-init from `-Dhitorro.propaccess.strategy`
+(case-insensitive); unset or unrecognized defaults to `LEGACY`. `Propaccess.setStrategy(Strategy)`
+changes it while the JVM runs (for example from an app's admin endpoint); the value lives in an
+`AtomicReference` read on every get/set, so the next call on any thread uses the new engine and
+calls already running finish on the old one. Nothing is rebuilt: both engines use the same parsed
+`Propaccess`, and the NEW engine compiles its path lazily. `Propaccess.getStrategy()` exposes the
+current value so other code (e.g. `JVS.cachedPropaccess`) can make the same choice without
+re-reading the property.
 
 **To run both side by side**: run the same build/tests twice, once with no system property (or
 `-Dhitorro.propaccess.strategy=LEGACY`/`OPTIMIZED`) and once with
-`-Dhitorro.propaccess.strategy=NEW`. There is no per-call override — the choice is JVM-wide. Test
+`-Dhitorro.propaccess.strategy=NEW`, or switch with `Propaccess.setStrategy` between runs in one
+JVM. There is no per-call override — the choice is JVM-wide. Test
 code that needs both engines in the same JVM run (the differential/property-based/benchmark
 suites) bypasses the system property entirely and calls the package-visible `getSetOld`/
 `getSetNew` methods directly — the same pattern HITORRO-1 used for `parseLegacy`/`parseOptimized`
