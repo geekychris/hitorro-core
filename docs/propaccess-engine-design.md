@@ -78,6 +78,16 @@ the current immutable snapshot or triggers one harmless, idempotent rebuild — 
 thread's `append`/`pop` can run concurrently with other threads' `get`/`set` without ever handing
 a reader a torn or partially-built path. See `PropaccessCacheConcurrencyTest`.
 
+Invalidation by `Propaccess`'s own methods is not the whole story: a `Part` is mutable in place
+(`Part.setIndex`, `Part.setValue`) without its `Propaccess` knowing. The projector
+(`ExecutionNode.projectRow` in hitorro-jsontypesystem) iterates a multi-valued field exactly that
+way — append an `IndexedPart` with an empty index, `getSize`, then `setIndex(i)` on the same `Part`
+for each element. So `compiled()` reuses the cached `CompiledPath` only while
+`CompiledPath.matches(parts, length, relative)` holds (each `Segment` still equal to its `Part` as
+it stands now) and rebuilds it otherwise. Before that check (HITORRO-5) the NEW engine kept the
+empty index from the `getSize` call, read every element at index -1 and dropped every
+multi-valued field from projections. See `PropaccessMultiValuedEngineTest`.
+
 This guarantee is scoped to `compiled()` specifically: its `compiled` field is `volatile` and is
 always replaced, never mutated in place, which is what gives it a real JMM happens-before story.
 `length`/`parts` themselves are still plain fields, so a direct call to `length()` or `get(index)`

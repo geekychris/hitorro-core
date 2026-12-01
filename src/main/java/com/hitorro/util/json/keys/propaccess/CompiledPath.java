@@ -61,6 +61,23 @@ public final class CompiledPath {
         return new CompiledPath(segments.clone(), relative);
     }
 
+    /**
+     * True when this compiled path is still an exact image of {@code parts[0..length)}: same
+     * length, same relative flag, and every {@link Segment} {@linkplain Segment#matches matching}
+     * its {@link Part} as that {@code Part} stands now (HITORRO-5).
+     */
+    boolean matches(Part[] parts, int length, boolean relative) {
+        if (segments.length != length || this.relative != relative) {
+            return false;
+        }
+        for (int i = 0; i < length; i++) {
+            if (!segments[i].matches(parts[i])) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     public int length() {
         return segments.length;
     }
