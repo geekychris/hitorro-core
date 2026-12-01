@@ -483,11 +483,17 @@ public class Propaccess {
      * threads (e.g. from {@code JVS.cachedPropaccess}) can hand out the same {@code CompiledPath}
      * to every reader with no copying and no risk of a concurrent mutator corrupting an
      * in-progress read — the structural guarantee the old engine only had by convention
-     * (see the path-engine-report.md defect catalogue, row 5).
+     * (see the path-engine-report.md defect catalogue, row 5). Also rebuilt when a
+     * {@link Part} was changed in place since it was built ({@link CompiledPath#matches}).
      */
     CompiledPath compiled() {
         CompiledPath c = compiled;
-        if (c == null) {
+        // Invalidation by the Propaccess methods is not enough on its own: a Part can be
+        // changed in place (Part.setIndex / setValue) behind this Propaccess's back -- the
+        // projector's multi-valued loop does exactly that, getSize() with an empty index and
+        // then setIndex(i) on the same Part -- so a cached path is reused only while it still
+        // matches the Parts as they stand now (HITORRO-5).
+        if (c == null || !c.matches(parts, length, relative)) {
             c = CompiledPath.compile(parts, length, relative);
             compiled = c;
         }

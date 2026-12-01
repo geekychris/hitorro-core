@@ -66,6 +66,26 @@ public final class Segment {
         return new Segment(Kind.INDEX, part.name(), part.isNumeric(), part.getIndexPosition(), part.isNull());
     }
 
+    /**
+     * True when this segment still says what {@code part} says now. A {@link Part} is mutable
+     * in place ({@link Part#setIndex}, {@link Part#setValue}) without its owning
+     * {@link Propaccess} knowing -- the projector iterates a multi-valued field exactly that way
+     * -- so {@link Propaccess#compiled()} checks this before reusing a cached
+     * {@link CompiledPath} (HITORRO-5).
+     */
+    boolean matches(Part part) {
+        if (part.isIndexed() != (kind == Kind.INDEX) || !name.equals(part.name())) {
+            return false;
+        }
+        if (kind == Kind.FIELD) {
+            return true;
+        }
+        if (numeric != part.isNumeric() || nullIndex != part.isNull()) {
+            return false;
+        }
+        return !numeric || indexPosition == part.getIndexPosition();
+    }
+
     public static Segment field(String name) {
         return new Segment(Kind.FIELD, name, false, -1, false);
     }
