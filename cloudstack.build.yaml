@@ -1,0 +1,7 @@
+commands:
+  setup: mvn -q -B dependency:go-offline
+  build: mvn -q -B -DskipTests package
+  test: mvn -q -B test
+  verify: mvn -q -B verify
+environment:
+  capabilities: [maven-3, java-21]
