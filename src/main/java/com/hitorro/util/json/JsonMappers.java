@@ -84,7 +84,8 @@ public final class JsonMappers {
      */
     public static JsonMapper.Builder builder() {
         return JsonMapper.builder(jsonFactory()).configureForJackson2()
-                .addModule(new Jackson2JdkModule());
+                .addModule(new Jackson2JdkModule())
+                .annotationIntrospector(new DeclarationOrderIntrospector());
     }
 
     /** The JSON token stream factory under {@link #builder()}: Jackson 2 defaults and limits. */
@@ -114,7 +115,8 @@ public final class JsonMappers {
                 .streamWriteConstraints(JACKSON2_WRITE_CONSTRAINTS)
                 .build();
         return SmileMapper.builder(factory).configureForJackson2()
-                .addModule(new Jackson2JdkModule());
+                .addModule(new Jackson2JdkModule())
+                .annotationIntrospector(new DeclarationOrderIntrospector());
     }
 
     /**

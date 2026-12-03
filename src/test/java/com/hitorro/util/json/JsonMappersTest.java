@@ -55,6 +55,27 @@ class JsonMappersTest {
         }
     }
 
+    /** Getter-only bean: property order can only come from the order the JVM lists the methods in. */
+    public static class GetterBean {
+        public int count = 3;
+
+        public long getId() {
+            return 42L;
+        }
+
+        public boolean isActive() {
+            return true;
+        }
+
+        public String getName() {
+            return "n";
+        }
+
+        public long getAge() {
+            return 1L;
+        }
+    }
+
     public static class Prim {
         public int x;
         public String b;
@@ -110,6 +131,13 @@ class JsonMappersTest {
             Map<String, String> g = golden();
             assertThat(JsonMappers.json().writeValueAsString(new Bean())).isEqualTo(g.get("bean"));
             assertThat(JsonMappers.json().valueToTree(new Bean()).toString()).isEqualTo(g.get("beanTree"));
+        }
+
+        @Test
+        @DisplayName("beans: getter order is declaration order, not whatever the JVM reflection order is")
+        void getterOrderIsDeclarationOrder() throws Exception {
+            assertThat(JsonMappers.json().writeValueAsString(new GetterBean()))
+                    .isEqualTo("{\"count\":3,\"id\":42,\"active\":true,\"name\":\"n\",\"age\":1}");
         }
 
         @Test

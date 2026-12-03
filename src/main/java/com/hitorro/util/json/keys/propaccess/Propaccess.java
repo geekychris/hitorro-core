@@ -152,7 +152,7 @@ public class Propaccess {
         return null;
     }
 
-    public Part pop() {
+    public synchronized Part pop() {
         if (length > 0) {
             compiled = null;
             return parts[--length];
@@ -332,7 +332,7 @@ public class Propaccess {
         return ip;
     }
 
-    public void setLength(int l) {
+    public synchronized void setLength(int l) {
         length = l;
         compiled = null;
     }
@@ -484,14 +484,14 @@ public class Propaccess {
         append(propa.parts, propa.length);
     }
 
-    public void append(Part part) {
+    public synchronized void append(Part part) {
         parts = ArrayUtilCore.ensureCapacity(Part.class, length + 1, length, parts);
         parts[length] = part;
         length++;
         compiled = null;
     }
 
-    public void append(Part partsIn[], int lengthIn) {
+    public synchronized void append(Part partsIn[], int lengthIn) {
         parts = ArrayUtilCore.ensureCapacity(Part.class, length + lengthIn, length, parts);
         for (int i = 0; i < lengthIn; i++) {
             parts[length + i] = partsIn[i];
@@ -510,7 +510,13 @@ public class Propaccess {
      * (see the path-engine-report.md defect catalogue, row 5). Also rebuilt when a
      * {@link Part} was changed in place since it was built ({@link CompiledPath#matches}).
      */
-    CompiledPath compiled() {
+    synchronized CompiledPath compiled() {
+        // Thread-safety (HITORRO-8): parts/length are plain fields, so a reader racing append/pop
+        // could pair a new length with a stale or not-yet-filled parts array and compile a null
+        // Part/name (NPE in Segment.matches). Every mutator and this method hold the Propaccess
+        // monitor, so compiled() always sees a consistent (parts, length) pair. The CompiledPath
+        // returned is immutable (final fields, fully built before being published through the
+        // volatile field and the monitor), so callers may read it concurrently without locking.
         CompiledPath c = compiled;
         // Invalidation by the Propaccess methods is not enough on its own: a Part can be
         // changed in place (Part.setIndex / setValue) behind this Propaccess's back -- the
