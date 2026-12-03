@@ -4,4 +4,4 @@ commands:
   test: mvn -q -B test
   verify: mvn -q -B verify
 environment:
-  capabilities: [maven-3, java-21]
+  capabilities: [maven, java-21]
